@@ -2206,6 +2206,7 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
             race::CarVisual::MotionInput in;
             in.brake = cars[i].brake, in.brake_lamps = cars[i].brake_lamps;
             in.engine_rpm = std::trunc(cars[i].engine_rpm);
+            in.car_steer = cars[i].steer;
             for (size_t k = 0; k < 4; ++k) in.flaps[k] = cars[i].flaps[k], in.speed_parts[k] = cars[i].speed_parts[k];
             // The driver's seat's steering wheel and lever (vf31: a car with a driver; the record as this step left it).
             for (const Impl::MovingDriver& d : m.drivers)
