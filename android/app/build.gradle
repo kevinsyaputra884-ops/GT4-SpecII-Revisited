@@ -73,7 +73,7 @@ android {
 
     defaultConfig {
         // GT4 R-Spec uses a distinct package id so its saves/install coexist with the separate GT4 Revisited app.
-        applicationId 'org.gt4revisited.gt4r.specii'
+        applicationId 'org.gt4revisited.gt4r.steerii'
         minSdk 24
         targetSdk 35
         versionCode gt4rVersion[0] * 10000 + gt4rVersion[1] * 100 + gt4rVersion[2]
