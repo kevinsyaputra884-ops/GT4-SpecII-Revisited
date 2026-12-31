@@ -850,8 +850,8 @@ jobs:
             echo "$badging" | grep -q "versionName='$want'" || { echo "::error::the APK's versionName is not $want (the version in CMakeLists.txt)"; exit 1; }
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
-            echo "$badging" | grep -q "package: name='org.gt4revisited.gt4r.specii'" || { echo "::error::the APK does not have the side-by-side SpecII application ID"; exit 1; }
-            echo "$badging" | grep -q "application-label:'GT4 R-Spec'" || { echo "::error::the APK launcher label is not GT4 R-Spec"; exit 1; }
+            echo "$badging" | grep -q "package: name='org.gt4revisited.gt4r.steerii'" || { echo "::error::the APK does not have the side-by-side SpecII application ID"; exit 1; }
+            echo "$badging" | grep -q "application-label:'GT4 Steer'" || { echo "::error::the APK launcher label is not GT4 R-Spec"; exit 1; }
           fi
           if [ -n "$NIGHTLY" ]; then
             echo "$badging" | grep -q "versionName='$NIGHTLY'" || { echo "::error::the APK's versionName is not $NIGHTLY"; exit 1; }
