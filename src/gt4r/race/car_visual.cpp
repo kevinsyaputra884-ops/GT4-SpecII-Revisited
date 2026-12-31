@@ -861,6 +861,63 @@ scene::Model own_body(const ModCarBody& b, const CarSpec& spec, const std::strin
     return m;
 }
 
+// How far a mod's steering wheel turns each way at full lock (degrees): 90 + 90 = 180.
+constexpr float kModSteerDegrees = 90.0f;
+
+// Per node: 1 for a steering wheel of a mod body (its name, or a parent's, holds "steering"), else 0.
+std::vector<int> glb_steering_nodes(const gt3r::json::Value& doc) {
+    const std::vector<gt3r::json::Value>& nodes = doc["nodes"].items();
+    std::vector<int> out(nodes.size(), 0);
+    std::vector<int> todo;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        std::string name = nodes[i]["name"].string();
+        for (char& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (name.find("steering") != std::string::npos) todo.push_back(int(i));
+    }
+    while (!todo.empty()) {
+        const int n = todo.back();
+        todo.pop_back();
+        if (n < 0 || size_t(n) >= nodes.size() || out[size_t(n)]) continue;
+        out[size_t(n)] = 1;
+        for (const gt3r::json::Value& child : nodes[size_t(n)]["children"].items()) todo.push_back(child.integer());
+    }
+    return out;
+}
+
+// The steering wheel's centre, and its axle: the direction its points spread least, turned toward the driver (+z here).
+bool steering_axle(const scene::Model& m, std::array<float, 3>& centre, std::array<float, 3>& axis) {
+    std::array<float, 3> lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+    double sum[3]{}, count = 0;
+    for (const scene::Mesh& mesh : m.meshes)
+        if (mesh.lod == 0)
+            for (const scene::Vertex& v : mesh.vertices) {
+                for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v.pos[k]), hi[k] = std::max(hi[k], v.pos[k]), sum[k] += v.pos[k];
+                ++count;
+            }
+    if (count < 3) return false;
+    double cov[3][3]{};
+    for (const scene::Mesh& mesh : m.meshes)
+        if (mesh.lod == 0)
+            for (const scene::Vertex& v : mesh.vertices)
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) cov[i][j] += (v.pos[i] - sum[i] / count) * (v.pos[j] - sum[j] / count);
+    const double trace = cov[0][0] + cov[1][1] + cov[2][2];
+    double a[3]{0, 0, 1};
+    for (int it = 0; it < 200; ++it) {
+        double b[3]{};
+        for (int i = 0; i < 3; ++i) {
+            b[i] = trace * a[i];
+            for (int j = 0; j < 3; ++j) b[i] -= cov[i][j] * a[j];
+        }
+        const double len = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+        if (!(len > 0)) return false;
+        for (int i = 0; i < 3; ++i) a[i] = b[i] / len;
+    }
+    const double sign = a[2] < 0 ? -1 : 1;
+    for (int k = 0; k < 3; ++k) centre[k] = 0.5f * (lo[k] + hi[k]), axis[k] = float(sign * a[k]);
+    return true;
+}
+
 } // namespace
 
 // A menus' rim's image lit from one side past this (its brightness's first harmonic round the axle over its mean,
@@ -1059,10 +1116,33 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan file, ByteSpan pat, const
     const ModCarBody* mod = opt.mod_body.get();
     std::optional<scene::Model> own;
     std::vector<SpeedPose> poses;
+    std::optional<scene::Model> steer;
+    std::array<float, 3> steer_centre{}, steer_axis{};
     if (mod && mod->glb) try {
-            own = own_body(*mod, spec, name, opt.generate_mod_lods, spoiler, poses);
+            // The steering wheel's nodes apart from the rest of the body, so that it can turn on its own.
+            ModCarBody body_only = *mod;
+            std::optional<ModCarBody> wheel_only;
+            const gt3r::json::Value doc = gt3r::json::Value::parse(glb_json(*mod->glb));
+            const std::vector<int> steering = glb_steering_nodes(doc);
+            if (std::find(steering.begin(), steering.end(), 1) != steering.end()) {
+                body_only.glb = std::make_shared<const Bytes>(glb_of_slot(*mod->glb, doc, steering, 0));
+                wheel_only = *mod;
+                wheel_only->glb = std::make_shared<const Bytes>(glb_of_slot(*mod->glb, doc, steering, 1));
+            }
+            own = own_body(body_only, spec, name, opt.generate_mod_lods, spoiler, poses);
+            if (wheel_only) try {
+                    std::vector<SpeedPose> unused;
+                    scene::Model m = own_body(*wheel_only, spec, name + "/steering", false, spoiler, unused);
+                    if (steering_axle(m, steer_centre, steer_axis)) steer = std::move(m);
+                } catch (const std::exception& e) {
+                    LOG_WARN("Car %s: its steering wheel: %s", name.c_str(), e.what());
+                }
+            if (wheel_only && !steer) { // (no wheel to turn: the body whole, as before)
+                poses.clear();
+                own = own_body(*mod, spec, name, opt.generate_mod_lods, spoiler, poses);
+            }
             moving_.reset(); // (the model's moving parts are its body's)
-            if (!poses.empty()) {
+            if (!poses.empty() || steer) {
                 moving_ = std::make_unique<Moving>();
                 for (const auto& pose : poses) moving_->weights.push_back(mdls::kSpeedPartCell + pose.slot);
             }
@@ -1090,7 +1170,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan file, ByteSpan pat, const
             }
             split_band(m, ends, moving_->band[size_t(brake)]);
         }
-        if (moving_)
+        if (moving_ && !own)
             for (Moving::Part& part : moving_->parts) {
                 scene::Model pm = body_levels(brake, -1, int(part.cell));
                 if (mod && mod->fit) gt3r::fit_body(pm, *mod->fit);
@@ -1381,6 +1461,15 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan file, ByteSpan pat, const
             if (mod && mod->fit) gt3r::fit_body(lit, *mod->fit);
             if (!lit.meshes.empty()) to_gpu(night_body_[size_t(brake)], std::move(lit));
         }
+    }
+    if (steer && moving_) {
+        Moving::Part part;
+        part.mod_steer = true, part.axis = steer_axis;
+        part.pivot = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, steer_centre[0], steer_centre[1], steer_centre[2], 1};
+        part.pivot_inverse = inverse_affine(part.pivot);
+        to_gpu(part.gpu[0], scene::Model(*steer));
+        to_gpu(part.gpu[1], std::move(*steer));
+        moving_->parts.push_back(std::move(part));
     }
     if (moving_) {
         // The parts at rest: the still registers' turns (the steering wheel straight, the lever as made).
@@ -1916,7 +2005,9 @@ std::vector<render::Mat4> CarVisual::part_matrices(const mdls::ScriptState& st, 
     for (const Moving::Part& part : moving_->parts) {
         const u32 c = part.cell;
         std::array<float, 16> r{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        switch (part.op) {
+        if (part.mod_steer) {
+            r = mdls::register_turn(-std::clamp(in.car_steer, -1.0f, 1.0f) * kModSteerDegrees, part.axis[0], part.axis[1], part.axis[2]);
+        } else switch (part.op) {
         case 0x48: r = mdls::register_turn(f(c), f(c + 1), f(c + 2), f(c + 3)); break;
         case 0x49: r = mdls::register_turn(f(c), 1, 0, 0); break;
         case 0x4A: r = mdls::register_turn(f(c), 0, 1, 0); break;
@@ -2326,7 +2417,7 @@ CarVisual::BodyItems CarVisual::add_items(std::vector<render::DrawItem>& items, 
                 if (const render::GpuModel* part = moving_->parts[k].gpu[b].get(); part && part->valid()) {
                     render::DrawItem it{part, body * turns[k], lod};
                     it.far_whole = true;
-                    it.model_order = it.depth_prepass = true;
+                    it.model_order = it.depth_prepass = !own_body_;
                     items.push_back(it);
                 }
         }

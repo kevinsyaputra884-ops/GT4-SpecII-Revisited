@@ -294,6 +294,7 @@ public:
         // angle callback 8 turns by (CarModel +0x60, radians) and the lever's matrix callback 9 multiplies by (+0x578, row
         // vectors; the identity until the driver moves it).
         float steering_wheel = 0;
+        float car_steer = 0; // CarState::steer (-1 .. 1, + right): a mod body's own steering wheel
         std::array<float, 16> lever{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     };
     // Null for a body without moving parts.
@@ -512,6 +513,8 @@ private:
             u16 cell = 0;
             std::array<float, 16> pivot{}, pivot_inverse{}; // the program's matrix there (row vectors)
             std::array<std::unique_ptr<render::GpuModel>, 2> gpu;
+            bool mod_steer = false; // a mod .glb's steering wheel: turned about `axis` by CarState::steer
+            std::array<float, 3> axis{0, 0, 1}; // toward the driver
         };
         std::vector<Part> parts;
         std::vector<render::Mat4> still_turns; // the parts at rest (the still registers')
