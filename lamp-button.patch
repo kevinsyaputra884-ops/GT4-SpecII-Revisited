@@ -1,0 +1,196 @@
+diff --git a/patches/engine/zzzzzzzz-lamp-button.patch b/patches/engine/zzzzzzzz-lamp-button.patch
+new file mode 100644
+index 0000000..d425024
+--- /dev/null
++++ b/patches/engine/zzzzzzzz-lamp-button.patch
+@@ -0,0 +1,27 @@
++diff --git a/src/input/touch_controls.cpp b/src/input/touch_controls.cpp
++index af266d5..830ed9a 100644
++--- a/src/input/touch_controls.cpp
+++++ b/src/input/touch_controls.cpp
++@@ -409,6 +409,22 @@ void TouchControls::build_layout() {
++                     look_x = cx_mid - 3 * step;
++             add(button(look_x, mT + sr, sr, PadButton::L1, "REAR"), "drive.look");
++         }
+++        // The headlight switch: in a second row under CAM, or lower if that place is taken.
+++        {
+++            const float lx = cx_mid + step, hr = sr * kHitScale;
+++            float ly = mT + sr + step;
+++            const auto taken = [&](float y) {
+++                for (const Widget& o : widgets_)
+++                    if (o.shape == Widget::Shape::Circle && o.kind != Widget::Kind::Steering &&
+++                        std::hypot(o.x - lx, o.y - y) <= hr + o.w * kHitScale + kGap / 4)
+++                        return true;
+++                return false;
+++            };
+++            for (int n = 0; n < 3 && taken(ly); ++n) ly += step;
+++            Widget lamp = button(lx, ly, sr, PadButton::Select, "LAMP");
+++            lamp.no_slide = true; // (a steering thumb sliding across never switches it)
+++            add(lamp, "drive.lamp");
+++        }
++         // Ours: the app's extra button (set_extra_button): above shift down as reverse is above shift up, else left
++         // of shift down, else beside the brake pedal: the first of those whose touch area is clear of every
++         // other control's (the screen too short or the controls too large for the ones before).
+diff --git a/src/gt4r/app/app.cpp b/src/gt4r/app/app.cpp
+index e31ca18..0041026 100644
+--- a/src/gt4r/app/app.cpp
++++ b/src/gt4r/app/app.cpp
+@@ -932,11 +932,12 @@ SDL_AppResult App::iterate() {
+                 if (drive.held & (1u << b)) ov.buttons |= u16(1u << b), ov.pressure[b] = 255;
+             ov.connected = ov.buttons != 0 || drive.steer != 0 || drive.sticks[0] != 0 || drive.sticks[1] != 0 || drive.sticks[2] != 0 || drive.sticks[3] != 0;
+             if (player == 0) menu_pad_ = ov;
+-            if (player == 0) touch_camera_ = touch_look_back_ = false, touch_look_.reset();
++            if (player == 0) touch_camera_ = touch_look_back_ = touch_lamp_ = false, touch_look_.reset();
+             if (player == 0 && !ov.connected && touch_ui_) { // (the on-screen controls when no script plays)
+                 ov = touch_.controls().pad();
+                 touch_camera_ = input::take_touch_camera(touch_.controls(), ov);
+                 touch_look_back_ = input::take_touch_look_back(touch_.controls(), ov);
++                touch_lamp_ = input::take_touch_lamp(touch_.controls(), ov);
+                 touch_look_ = input::take_touch_look(touch_.controls(), ov);
+             }
+             input_->set_overlay(player, ov);
+diff --git a/src/gt4r/app/app.h b/src/gt4r/app/app.h
+index 14ea7a5..5f8ee14 100644
+--- a/src/gt4r/app/app.h
++++ b/src/gt4r/app/app.h
+@@ -289,6 +289,7 @@ public:
+     bool touch_camera() const { return touch_camera_; }
+     // Their REAR held this frame (input::take_touch_look_back): the race's Look back.
+     bool touch_look_back() const { return touch_look_back_; }
++    bool touch_lamp() const { return touch_lamp_; }
+     // Where a finger on their open screen looks this frame (input::take_touch_look: x right, y ahead); nullopt: none looks.
+     const std::optional<std::array<float, 2>>& touch_look() const { return touch_look_; }
+     // An action of the on-screen controls held this frame (the ghost's, the racing line's: the race's kGhost, kBestLine).
+@@ -493,6 +494,7 @@ private:
+     bool touch_top_row_ = false;
+     bool touch_camera_ = false; // (touch_camera)
+     bool touch_look_back_ = false; // (touch_look_back)
++    bool touch_lamp_ = false;
+     std::optional<std::array<float, 2>> touch_look_; // (touch_look)
+     void place_touch_top(bool row); // the menu layout's top buttons at the sides (the game's menus) or in a row (races)
+     gt3r::UiRect back_button_{};          // the page's "< Back" as last drawn (set_back_button), empty when none
+diff --git a/src/gt4r/app/race_world.cpp b/src/gt4r/app/race_world.cpp
+index 0ebd360..316091d 100644
+--- a/src/gt4r/app/race_world.cpp
++++ b/src/gt4r/app/race_world.cpp
+@@ -2615,7 +2615,8 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+     const race::TodLook look = day_look(); // (used while tod_ is active)
+     if (tod_.moving())
+         for (race::CarVisual* c : car_visuals_) c->light_lamps(race::TimeOfDay::lamps_on(look));
+-    m.car_lamps_lit.set_strength(tod_.active() ? look.lamps : 1.0f);
++    const int lamp_button = !car_visuals_.empty() ? car_visuals_[0]->lamp_override() : -1;
++    m.car_lamps_lit.set_strength(tod_.active() && lamp_button != 1 ? look.lamps : 1.0f);
+     // The view's axes in course space (the rows of the view matrix's turn).
+     const RVec cam_right{pose.view.at(0, 0), pose.view.at(0, 1), pose.view.at(0, 2)}, cam_up{pose.view.at(1, 0), pose.view.at(1, 1), pose.view.at(1, 2)};
+     course_->add_items(m.items, pose.eye, lists, &v.fade, unlimited ? solid : nullptr, unlimited ? 15000.0f : 400.0f);
+@@ -2877,7 +2878,8 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+     render::DrawOptions& o = s.options;
+     o = draw_options(*course_, far, !app_.db()->prologue());
+     // (With the optional full lighting too: its own headlights hardly show on a course darkened by the hour.)
+-    if (tod_.active() && look.lamps > 0) o.beams = head_beams(cars, pose.eye, look.lamps);
++    if ((tod_.active() && look.lamps > 0) || (!car_visuals_.empty() && car_visuals_[0]->lamp_override() == 1))
++        o.beams = head_beams(cars, pose.eye, tod_.active() ? look.lamps : 0.0f);
+     const float scale = course_->color_scale();
+     race::draw_at_picture_scale(o, scale);
+     race::light_at_picture_scale(m.items, 0, scale);
+@@ -2917,6 +2919,9 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+ std::vector<render::DrawOptions::Beam> RaceWorld::head_beams(std::span<const race::CarState> cars, const RVec& eye, float strength) const {
+     std::vector<std::pair<float, render::DrawOptions::Beam>> all;
+     for (size_t i = 0; i < std::min(cars.size(), car_visuals_.size()) && !cars_hidden_; ++i) {
++        const int forced = car_visuals_[i]->lamp_override();
++        const float power = forced < 0 ? strength : forced ? 1.0f : 0.0f;
++        if (power <= 0.0f) continue;
+         const auto& head = car_visuals_[i]->lamps().head;
+         const render::Mat4 body = car_visuals_[i]->body_matrix(cars[i]);
+         const RVec at = body.transform_point({0, 0, 0});
+@@ -2927,7 +2932,7 @@ std::vector<render::DrawOptions::Beam> RaceWorld::head_beams(std::span<const rac
+         RVec mid{0, 0, 0};
+         for (const gt3r::race::CarLampRecord& r : head) mid = mid + r.pos * (1.0f / float(head.size()));
+         b.pos = head.empty() ? at + b.fwd * 1.8f + b.up * 0.6f : body.transform_point(mid);
+-        b.strength = std::clamp(strength, 0.0f, 1.0f);
++        b.strength = std::clamp(power, 0.0f, 1.0f);
+         const RVec d = b.pos - eye;
+         all.emplace_back(render::dot(d, d), b);
+     }
+diff --git a/src/gt4r/app/race_world.h b/src/gt4r/app/race_world.h
+index 08ef00b..a215143 100644
+--- a/src/gt4r/app/race_world.h
++++ b/src/gt4r/app/race_world.h
+@@ -692,6 +692,7 @@ public:
+     bool night() const { return night_; }
+     // The time of day the race is drawn at (race/time_of_day.h; not active: the course's own), and its look now.
+     const race::TimeOfDay& time_of_day() const { return tod_; }
++    void toggle_player_lamps() const { if (!car_visuals_.empty() && car_visuals_[0]) car_visuals_[0]->toggle_lamps(); }
+     race::TodLook day_look() const { return tod_.look(weather_seconds()); }
+     const WorldSetup& setup() const { return setup_; }
+     // The game's simulation (null: the stand-in runs), and its entries as the race was set up with them.
+diff --git a/src/gt4r/app/screen_race.cpp b/src/gt4r/app/screen_race.cpp
+index 8fc9d5e..6f8b4d2 100644
+--- a/src/gt4r/app/screen_race.cpp
++++ b/src/gt4r/app/screen_race.cpp
+@@ -6423,12 +6423,17 @@ public:
+                !race_->flow().player_finished();
+     }
+ 
++    bool lamp_held_ = false;
++
+     // The player's controller this frame (player_input_), and its views and menu buttons that went down.
+     std::pair<u32, u32> read_controls(App& app, bool directions_taken) {
+         const bool mine = !race_->watched() && !race_->replaying();
+         player_input_ = input::read_player(app.input(), 0, wheel_, !mine ? input::Mode::Watch : directions_taken ? input::Mode::DriveNoDirections : input::Mode::Drive);
+         if (mine && app.touch_camera()) player_input_.views |= input::RaceInput::kPlayView; // (the on-screen CAM, on every layout)
+         if (mine && app.touch_look_back()) player_input_.views |= input::RaceInput::kBackView; // (and REAR)
++        const bool lamp = mine && !paused_ && app.touch_lamp();
++        if (lamp && !lamp_held_) race_->world().toggle_player_lamps(); // (once per tap)
++        lamp_held_ = lamp;
+         touch_look_ = mine && app.touch_look();
+         if (touch_look_) player_input_.stick[2] = (*app.touch_look())[0], player_input_.stick[3] = (*app.touch_look())[1]; // (and the look around)
+         if (mine && app.touch_action(gt3r::TouchAction::Ghost)) player_input_.special |= input::RaceInput::kGhost;
+diff --git a/src/gt4r/input/player_controls.cpp b/src/gt4r/input/player_controls.cpp
+index df2962d..1655f84 100644
+--- a/src/gt4r/input/player_controls.cpp
++++ b/src/gt4r/input/player_controls.cpp
+@@ -242,6 +242,7 @@ bool take_touch_button(const gt3r::TouchControls& controls, gt3r::PadState& pad,
+ } // namespace
+ 
+ bool take_touch_camera(const gt3r::TouchControls& controls, gt3r::PadState& pad) { return take_touch_button(controls, pad, "drive.camera", PadButton::R1); }
++bool take_touch_lamp(const gt3r::TouchControls& controls, gt3r::PadState& pad) { return take_touch_button(controls, pad, "drive.lamp", PadButton::Select); }
+ bool take_touch_look_back(const gt3r::TouchControls& controls, gt3r::PadState& pad) { return take_touch_button(controls, pad, "drive.look", PadButton::L1); }
+ 
+ std::optional<std::array<float, 2>> take_touch_look(const gt3r::TouchControls& controls, gt3r::PadState& pad) {
+diff --git a/src/gt4r/input/player_controls.h b/src/gt4r/input/player_controls.h
+index 2044543..30f5073 100644
+--- a/src/gt4r/input/player_controls.h
++++ b/src/gt4r/input/player_controls.h
+@@ -62,6 +62,7 @@ std::vector<gt3r::Binding> original_race_copy(const gt3r::Binding& menu);
+ bool take_touch_camera(const gt3r::TouchControls& controls, gt3r::PadState& pad);
+ // Their REAR (drive.look), which presses L1, the same way: the race's Look back (RaceInput::kBackView) on every layout, held.
+ bool take_touch_look_back(const gt3r::TouchControls& controls, gt3r::PadState& pad);
++bool take_touch_lamp(const gt3r::TouchControls& controls, gt3r::PadState& pad);
+ // Their look around (a finger on the open screen), which points their pad's right stick: taken off `pad` and returned (x right,
+ // y ahead, as RaceInput::stick's right stick), for the race to turn the view by on every layout. The original layout's right
+ // stick accelerates and brakes, so it never reaches the player's pad. nullopt: no finger looks around.
+diff --git a/src/gt4r/race/car_visual.h b/src/gt4r/race/car_visual.h
+index 09b96b3..44389ee 100644
+--- a/src/gt4r/race/car_visual.h
++++ b/src/gt4r/race/car_visual.h
+@@ -400,7 +400,10 @@ public:
+     void animate(float seconds);
+     void restart_animation();
+     // The lamp level it was built with (0 off, 1 on: the course's night, or a car the race lights; RaceBase::vf38).
+-    int lamp_level() const { return lamp_level_ || lamps_lit_ ? 1 : 0; }
++    int lamp_level() const { return lamp_override_ >= 0 ? lamp_override_ : (lamp_level_ || lamps_lit_ ? 1 : 0); }
++    // The on-screen LAMP button: -1 automatic, 0 off, 1 on.
++    int lamp_override() const { return lamp_override_; }
++    void toggle_lamps() { lamp_override_ = lamp_level() ? 0 : 1; }
+     // Its lights on or off from here (Options::night_body; a car built with them on keeps them).
+     void light_lamps(bool on) { lamps_lit_ = on; }
+     // The body's opaque triangles at its nearest level, in the model's frame (body_matrix): what hides the lamps' glows
+@@ -538,6 +541,7 @@ private:
+     std::unique_ptr<Moving> moving_;
+     int lamp_level_ = 0;
+     bool lamps_lit_ = false;
++    int lamp_override_ = -1;
+     std::array<std::unique_ptr<render::GpuModel>, 2> night_body_; // body_ with the lights on (Options::night_body)
+     const render::GpuModel* shown_body(bool brake) const {
+         const auto& b = lamps_lit_ && night_body_[0] ? night_body_ : body_;
