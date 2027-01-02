@@ -1,0 +1,347 @@
+diff --git a/src/gt4r/app/race_world.cpp b/src/gt4r/app/race_world.cpp
+index ebc064f6..45f6b664 100644
+--- a/src/gt4r/app/race_world.cpp
++++ b/src/gt4r/app/race_world.cpp
+@@ -385,6 +385,7 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
+         tod_.configure(number(race::TimeOfDay::kHourOption, -1), number(race::TimeOfDay::kSpeedOption, 0));
+         if (tod_.active() && !race::TimeOfDay::course_can(setup.course, *course)) tod_.disable();
+         if (tod_.active()) night_ = !tod_.moving() && race::TimeOfDay::lamps_on(tod_.look(0));
++        headlights_.reset(night_);
+         // The cars' reflection passes are weighted by the course's factors (0x397CE0 sets the draw's: C0 = +0x34,
+         // C1 = +0x34 x +0x30).
+         if (env.size() >= 0x38) {
+@@ -609,7 +610,7 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
+                 // (elevation and azimuth in degrees), its length per metre of height.
+                 const float el = -env.shadow_elev * kPi / 180, az = -env.shadow_az * kPi / 180;
+                 sh.shear = RVec{std::sin(az), 0, std::cos(az)} * (env.shadow_len * std::cos(el));
+-                sh.headlamps = night_ && !tod_.active() ? env.headlamp_pool : 0.0f; // (the clock's night has the beams: head_beams)
++                sh.headlamps = !tod_.active() ? headlights_.pool_strength(env.headlamp_pool) : 0.0f; // (the clock's night has the beams: head_beams)
+                 visual->set_shadow(sh);
+             }
+         }
+@@ -2692,10 +2693,14 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+             m.lights[i].shadow *= look.sun; // (the shadow the sun throws; the one under the car stays)
+         }
+         // A car's shadows go with its body: the in-car view's own car has none (docs/formats/camera.md "In-car view").
+-        if (int(i) == hidden) continue;
++        const bool own_in_car = int(i) == hidden;
++        if (own_in_car && !(i == 0 && headlights_.lit(0, false))) continue;
++        car_visuals_[i]->pool_only = own_in_car;
+         race::CarVisual::ShadowView shadow_view{pose.eye, pose.near};
+         if (lens_) shadow_view.spread_u = lens_->shadow_u, shadow_view.spread_v = lens_->shadow_v; // (a video export's soft shadows)
+-        car_visuals_[i]->add_shadow_items(m.items, cars[i], &m.lights[i], &shadow_view, skip_headlamp_pool, skip_cast_shadow);
++        car_visuals_[i]->add_shadow_items(m.items, cars[i], &m.lights[i], &shadow_view,
++                                          skip_headlamp_pool || !headlights_.lit(i, night_), skip_cast_shadow);
++        car_visuals_[i]->pool_only = false;
+     }
+     if (ghost_state_ && !cars_hidden_ && !car_visuals_.empty()) {
+         const RVec at{ghost_state_->position.x, ghost_state_->position.y, ghost_state_->position.z};
+@@ -2708,7 +2713,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+         race::CarVisual::ShadowView shadow_view{pose.eye, pose.near};
+         if (lens_) shadow_view.spread_u = lens_->shadow_u, shadow_view.spread_v = lens_->shadow_v;
+         const size_t first = m.items.size();
+-        car_visuals_[0]->add_shadow_items(m.items, *ghost_state_, &m.ghost_light, &shadow_view, skip_headlamp_pool, skip_cast_shadow);
++        car_visuals_[0]->add_shadow_items(m.items, *ghost_state_, &m.ghost_light, &shadow_view, skip_headlamp_pool || !night_, skip_cast_shadow);
+         set_ghost_share(m.items, first, ghost_share_, v.frame);
+     }
+     // The afterfire's glow on the road under each exhaust end, with the shadows.
+@@ -2784,7 +2789,9 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+     const auto add_ghost = [&] {
+         ghost_due = false;
+         const size_t first = m.items.size();
++        car_visuals_[0]->steer_smooth = false;
+         car_visuals_[0]->add_items(m.items, *ghost_state_, pose.eye, 0.0f, &ghost_view);
++        car_visuals_[0]->steer_smooth = true;
+         set_lamp(m.items, first, m.ghost_ramp);
+         set_ghost_share(m.items, first, ghost_share_, v.frame);
+         light_items(m.items, first, m.ghost_light);
+@@ -3023,7 +3030,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
+                 render::Mat4 mirror;
+                 if (int(i) == hidden || !car_visuals_[i]->road_mirror(cars[i], mirror)) continue;
+                 car_visuals_[i]->streak_lamps(m.brake_ramp(i, cars[i]), cars[i].brake_lamps, m.streak_lamps[i]);
+-                if (!m.streak_lamps[i].empty()) m.streak_cars.push_back({mirror * car_visuals_[i]->body_matrix(cars[i]), &m.streak_lamps[i]});
++                if (headlights_.lit(i, true) && !m.streak_lamps[i].empty()) m.streak_cars.push_back({mirror * car_visuals_[i]->body_matrix(cars[i]), &m.streak_lamps[i]});
+             }
+             m.streaks.add_items(m.wet_items, pose.view, m.streak_cars);
+         }
+@@ -3084,7 +3091,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
+             // car's flashing lamps): the lights, the tail lamps, the brake lamps while braking.
+             m.glow_cars.clear();
+             for (size_t i = 0; i < n; ++i) {
+-                if (int(i) == hidden || car_visuals_[i]->lamp_level() == 0) continue;
++                if (int(i) == hidden || !headlights_.lit(i, car_visuals_[i]->lamp_level() > 0)) continue;
+                 gt3r::race::CarLampGlows::Car g;
+                 g.lamps = &car_visuals_[i]->lamps();
+                 g.model = car_visuals_[i]->body_matrix(cars[i]);
+@@ -3172,7 +3179,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
+             car.forward = render::normalize(RVec{cars[i].forward.x, cars[i].forward.y, cars[i].forward.z});
+             car.up = render::normalize(RVec{cars[i].up.x, cars[i].up.y, cars[i].up.z});
+             car.bounds_min = car_visuals_[i]->bounds_min(), car.bounds_max = car_visuals_[i]->bounds_max();
+-            car.lamps_on = car_visuals_[i]->lamp_level() > 0;
++            car.lamps_on = headlights_.lit(i, car_visuals_[i]->lamp_level() > 0);
+             car.braking = cars[i].brake_lamps;
+             car.body_hidden = int(i) == hidden;
+             car.ray_traced = o.cinema.tier3 && o.cinema.rt_mode > 0;
+@@ -3563,7 +3570,9 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
+         const race::CarVisual::ShadowView shadow_view{pose.eye, race::kScreenNear};
+         car_visuals_[0]->add_shadow_items(m.mirror_items, *ghost_state_, &m.ghost_light, &shadow_view);
+         const size_t body = m.mirror_items.size();
++        car_visuals_[0]->steer_smooth = false;
+         car_visuals_[0]->add_items(m.mirror_items, *ghost_state_, pose.eye, 0.0f, &lod_view);
++        car_visuals_[0]->steer_smooth = true;
+         set_lamp(m.mirror_items, body, m.ghost_ramp);
+         light_items(m.mirror_items, body, m.ghost_light);
+         if (tod_.active()) tint_car(m.mirror_items, body, look);
+diff --git a/src/gt4r/app/race_world.h b/src/gt4r/app/race_world.h
+index 48097ed3..a85dfae2 100644
+--- a/src/gt4r/app/race_world.h
++++ b/src/gt4r/app/race_world.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include "gt4r/mods/custom_mods.hpp"
++
+ // A race's world as the Drive screen shows it: the course, the cars on the simulation behind
+ // race/simulation.h, their sounds, and everything the view draws around them (the sun, the lamps'
+ // glows, billboards, smoke, the road's reflection). The race's flow, its cameras and its display
+@@ -129,6 +131,9 @@ struct WorldRecord;
+ 
+ class RaceWorld {
+ public:
++    void toggle_headlights() noexcept { headlights_.toggle(); }
++    bool headlights_on() const noexcept { return headlights_.lit(0, false); }
++    int lamp_mode() const { return headlights_.mode(); }
+     // The B-spec driver's book and the course's marks the next run's driver starts from (a run again in the same sequence).
+     void set_bspec_book(const std::array<u16, 3 * 64>& book, const std::array<u8, 8>& marks);
+     // Throws FormatError (no such course, a car without a race model).
+@@ -872,6 +877,7 @@ private:
+     void put_back(const Saved& s);
+     void restart_world(); // (restart() without ending a playback)
+     bool night_ = false, noted_ = false;
++    custom_mods::Headlights headlights_;
+     race::TimeOfDay tod_;
+     // The headlight beams of the cars nearest the eye, for View3D (none by day).
+     std::vector<gt3r::render::DrawOptions::Beam> head_beams(std::span<const race::CarState> cars, const gt3r::render::Vec3& eye, float strength) const;
+diff --git a/src/gt4r/app/screen_race.cpp b/src/gt4r/app/screen_race.cpp
+index 42318322..29c3f1a8 100644
+--- a/src/gt4r/app/screen_race.cpp
++++ b/src/gt4r/app/screen_race.cpp
+@@ -6301,6 +6301,8 @@ public:
+         // The player's controls: the views and the pause by the controller's own buttons, as they go down.
+         const auto [views, menu_buttons] = read_controls(app, pit_menu);
+         const bool mine = !race_->watched() && !race_->replaying();
++        // L3 or the on-screen Lamp button; both are already one-shot on the press.
++        if (mine && (m.pressed(PadButton::L3) || hint_tapped(app, lamp_hint_))) race_->world().toggle_headlights();
+         if (mine ? (views & input::RaceInput::kPlayView) != 0 && !race_->viewing() : !race_->watched() && !race_->viewing() && (m.pressed(PadButton::R1) || m.pressed(PadButton::Select))) {
+             race_->next_view(); // (nothing during the opening shots)
+             LOG_INFO("Drive: the view now %d%s%s", race_->mount(), app.touch_camera() ? " (the on-screen CAM)" : "", race_->opening() || race_->opening_tv() ? ", unchanged under the opening shots" : "");
+@@ -6454,6 +6456,7 @@ public:
+ 
+     void render(App& app, Ui& ui) override {
+         free_photo_hint_ = {}, export_hint_ = {}, place_hint_ = {}; // (drawn again below where they are shown)
++        lamp_hint_ = {};
+         if (!replay_error_.empty()) {
+             ui.fill(0, 0, ui.width(), Ui::kHeight, Color{12, 14, 20});
+             ui.text_center(Ui::kHeight / 2 - 28, "This replay cannot be shown", colors::kAccent);
+@@ -6524,6 +6527,16 @@ public:
+                 return;
+             }
+             race_->render(ui, {0, 0, ui.width(), float(Ui::kHeight)}, look_back_, !quick_);
++            // Ours: the Lamp button, over the race's picture, at the left edge under the position display.
++            if (app.touch_ui() && !quick_ && !paused_ && !race_->watched() && !race_->replaying()) {
++                const std::string text = race_->world().lamp_mode() == 2 ? "LAMP KEDIP" : race_->world().lamp_mode() == 1 ? "LAMP ON" : "LAMP OFF";
++                const float x = 12, y = 80, w = Ui::text_width(text) + 32, h = 30;
++                ui.fill(x, y, w, h, race_->world().headlights_on() ? Color{190, 140, 0, 220} : Color{0, 0, 0, 170});
++                ui.frame(x, y, w, h, colors::kDim);
++                ui.text(x + 16, y + 11, text, colors::kText);
++                lamp_hint_ = {x - 4, y - 4, w + 8, h + 8};
++                ui.touch_first(lamp_hint_);
++            }
+             // (As the menus come up after a run, before they are drawn: the picture a saved replay shows.)
+             // (An online race's: once, as its results come up.)
+             if (((menus_ && quick_ && race_->has_run() && !race_->replaying()) || (replay_offered() && results_shown())) && replay_picture_.empty())
+@@ -7598,6 +7611,11 @@ private:
+         return false;
+     }
+     // The hint tapped or clicked this frame.
++    bool hint_tapped(const App& app, const gt3r::UiRect& r) const {
++        for (const gt3r::PointerInput::Action& a : app.pointer())
++            if (a.kind == gt3r::PointerInput::Action::Kind::Click && r.contains(a.x, a.y)) return true;
++        return false;
++    }
+     bool free_photo_hint_tapped(const App& app) const {
+         for (const gt3r::PointerInput::Action& a : app.pointer())
+             if (a.kind == gt3r::PointerInput::Action::Kind::Click && free_photo_hint_.contains(a.x, a.y)) return true;
+@@ -9914,6 +9932,7 @@ private:
+     bool scrub_quiet_ = false; // the replay's sound held for the speed
+     bool scrub_checked_ = false;
+     std::unique_ptr<RacePhotoPause> photo_; // the photo pause (Select in the Replay Theater and the photo drive)
++    gt3r::UiRect lamp_hint_;
+     mutable gt3r::UiRect free_photo_hint_; // where its hint was drawn this frame (none: not shown)
+     std::unique_ptr<PlaceCamera> place_camera_; // the pause's Place camera, while it is open
+     mutable gt3r::UiRect place_hint_;           // its hint, as free_photo_hint_
+diff --git a/src/gt4r/mods/custom_mods.cpp b/src/gt4r/mods/custom_mods.cpp
+new file mode 100644
+index 00000000..f1267bd2
+--- /dev/null
++++ b/src/gt4r/mods/custom_mods.cpp
+@@ -0,0 +1,4 @@
++#include "gt4r/mods/custom_mods.hpp"
++
++// Everything is inline in the header, so each call site costs a compare or two.
++static_assert(sizeof(custom_mods::Headlights) == 2);
+diff --git a/src/gt4r/mods/custom_mods.hpp b/src/gt4r/mods/custom_mods.hpp
+new file mode 100644
+index 00000000..5f70bb85
+--- /dev/null
++++ b/src/gt4r/mods/custom_mods.hpp
+@@ -0,0 +1,28 @@
++// Headlight toggle. Player 1 is car 0. No allocation, no search, no shader work.
++#pragma once
++#include <chrono>
++#include <cstddef>
++
++namespace custom_mods {
++
++inline constexpr float kDayPoolStrength = 4.0f; // road light on a day course (0 = flares only)
++
++class Headlights {
++public:
++    void reset(bool night) noexcept { night_ = night; mode_ = night ? 1 : 0; } // once per race load
++    void toggle() noexcept { mode_ = (mode_ + 1) % 3; } // off, on, flash
++    [[nodiscard]] int mode() const noexcept { return mode_; }
++    [[nodiscard]] bool shining() const noexcept {
++        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++        return mode_ == 1 || (mode_ == 2 && (ms / 200) % 2 == 0);
++    }
++    // Is car i lit? `stock` is what the game would have done for it.
++    [[nodiscard]] bool lit(std::size_t i, bool stock) const noexcept { return i == 0 ? shining() : stock; }
++    [[nodiscard]] float pool_strength(float course) const noexcept { return night_ ? course * 3.5f : kDayPoolStrength; }
++
++private:
++    bool night_ = false;
++    unsigned char mode_ = 0;
++};
++
++} // namespace custom_mods
+diff --git a/src/gt4r/race/car_visual.cpp b/src/gt4r/race/car_visual.cpp
+index 6a2e0029..c32f2c84 100644
+--- a/src/gt4r/race/car_visual.cpp
++++ b/src/gt4r/race/car_visual.cpp
+@@ -1,3 +1,4 @@
++#include <SDL3/SDL_timer.h>
+ #include "gt4r/race/car_visual.h"
+ #include "gt4r/race/car_lods.h"
+ 
+@@ -1072,6 +1073,15 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan file, ByteSpan pat, const
+                 for (const auto& pose : poses) moving_->weights.push_back(mdls::kSpeedPartCell + pose.slot);
+             }
+             own_body_ = true;
++            if (mod->wheel_glb) {
++                ModCarBody w = *mod;
++                w.glb = mod->wheel_glb;
++                std::vector<SpeedPose> none;
++                scene::Model m = own_body(w, spec, name + "/steer", false, 0, none);
++                steer_pivot_ = {0.5f * (m.bounds_min[0] + m.bounds_max[0]), 0.5f * (m.bounds_min[1] + m.bounds_max[1]),
++                                0.5f * (m.bounds_min[2] + m.bounds_max[2])};
++                to_gpu(steer_, std::move(m));
++            }
+             if (mod->dash) build_dash(*mod, name);
+         } catch (const std::exception& e) {
+             LOG_WARN("Car %s: its body of its own (%s): %s; the model's is drawn", name.c_str(), mod->glb_path.c_str(), e.what());
+@@ -2468,6 +2478,24 @@ CarVisual::BodyItems CarVisual::add_items(std::vector<render::DrawItem>& items,
+         // its file lists its parts in any order, so its see-through ones are drawn after the solid ones.
+         it.model_order = it.depth_prepass = !own_body_;
+         items.push_back(it);
++        if (steer_ && lod == 0) {
++            constexpr float kLock = 4.71f; // radians at full steering input (270 degrees each way)
++            constexpr float kEase = 0.09f; // seconds; larger is softer but lags more
++            float angle = s.steer;
++            if (steer_smooth) {
++                const std::uint64_t now = SDL_GetTicksNS();
++                const float dt = steer_ns_ ? float(double(now - steer_ns_) * 1e-9) : 1.0f;
++                steer_shown_ += (s.steer - steer_shown_) * (1.0f - std::exp(-dt / kEase));
++                steer_ns_ = now;
++                angle = steer_shown_;
++            }
++            render::DrawItem w{steer_.get(),
++                               body * render::translate(steer_pivot_) * render::rotate_z(-angle * kLock) *
++                                   render::translate({-steer_pivot_.x, -steer_pivot_.y, -steer_pivot_.z}),
++                               0};
++            w.far_whole = true;
++            items.push_back(w);
++        }
+         // (The shapes the body's script moves: a pace car's light bar; the 1886 Benz's flywheel and belts.)
+         if (moving_) {
+             const size_t b = s.brake_lamps && !own_body_ ? 1 : 0;
+@@ -2696,7 +2724,7 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
+     Mat4 ground;
+     if (!ground_matrix(s, ground, shadow_look_.lift)) return;
+     const render::Vec3 side{ground.at(0, 0), ground.at(1, 0), ground.at(2, 0)}, back{ground.at(0, 2), ground.at(1, 2), ground.at(2, 2)};
+-    if (shadow_[0] && !skip_cast_shadow) {
++    if (shadow_[0] && !skip_cast_shadow && !pool_only) {
+         // The body's shape flattened onto the road along the light: a point y above the road
+         // lands `shear` x y away. (The model's y = 0 is the ride height above the road.)
+         const float q = gt3_file_ ? 0.0f : (spec_.ride_height[0] + spec_.ride_height[1]) * 0.5f;
+@@ -2720,14 +2748,14 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
+             }
+         } else cast(shadow_look_.shear, light ? light->shadow : 1.0f, shadow_[0].get(), kSunRadius);
+     }
+-    if (shadow_[1]) {
++    if (shadow_[1] && !pool_only) {
+         render::DrawItem it{shadow_[1].get(), ground, 0};
+         // Where the shadow maps stand in for the thrown shape, the shadow under the car is drawn at 0.85: dark enough
+         // that the car still sits on the road.
+         if (skip_cast_shadow) it.alpha = 0.85f;
+         items.push_back(it);
+     }
+-    if (shadow_[2] && !skip_headlamp_pool) items.push_back({shadow_[2].get(), ground, 0});
++    if (shadow_[2] && !skip_headlamp_pool) items.insert(items.end(), 4, {shadow_[2].get(), ground, 0}); // (four times: brighter)
+     if (view && view->near > 0) {
+         // The depth bias: scaled toward the eye, which leaves the picture as it is and brings the depth nearer. Drawn at
+         // their place in the list, before the cars, which cover them where they stand in front of the shadow's depth.
+diff --git a/src/gt4r/race/car_visual.h b/src/gt4r/race/car_visual.h
+index 44f59ed8..21f7c88c 100644
+--- a/src/gt4r/race/car_visual.h
++++ b/src/gt4r/race/car_visual.h
+@@ -486,6 +486,14 @@ private:
+     const course::Runway* road_ = nullptr;
+     // How a Gran Turismo 4 car's reflection passes are weighted (Options' fields).
+     bool reflection_by_draw_ = false;
++    std::unique_ptr<render::GpuModel> steer_; // its steering wheel, turned about steer_pivot_
++    render::Vec3 steer_pivot_{};
++    mutable float steer_shown_ = 0;       // the wheel's eased steering input
++    mutable std::uint64_t steer_ns_ = 0;  // when it was last eased
++public:
++    bool pool_only = false;     // draw just the headlamps' road light (the in-car view's own car)
++    bool steer_smooth = true;     // off while the ghost is drawn with this car
++private:
+     float reflection_c0_ = -1, reflection_c1_ = 0;
+     Shadow shadow_look_;
+     std::vector<CameraMount> mounts_;
+diff --git a/src/gt4r/race/mod_car_body.cpp b/src/gt4r/race/mod_car_body.cpp
+index 5a578593..727675f0 100644
+--- a/src/gt4r/race/mod_car_body.cpp
++++ b/src/gt4r/race/mod_car_body.cpp
+@@ -140,6 +140,9 @@ std::optional<ModCarBody> mod_car_body(db::SpecDb& db, const std::string& label,
+         if (std::optional<Bytes> f = gt3r::read_host_file(path)) {
+             out.glb = std::make_shared<const Bytes>(std::move(*f));
+             out.glb_path = path;
++            if (path.ends_with(".glb"))
++                if (std::optional<Bytes> w = gt3r::read_host_file(path.substr(0, path.size() - 4) + "_wheel.glb"))
++                    out.wheel_glb = std::make_shared<const Bytes>(std::move(*w));
+             out.lower = d->model_lower_mm * 0.001f;
+             out.driver_side = d->driver_side();
+             out.lamps = d->lamps;
+diff --git a/src/gt4r/race/mod_car_body.h b/src/gt4r/race/mod_car_body.h
+index 9a19f55c..65447ae0 100644
+--- a/src/gt4r/race/mod_car_body.h
++++ b/src/gt4r/race/mod_car_body.h
+@@ -40,6 +40,7 @@ struct ModCarBody {
+     std::optional<gt3r::BodyFit> donor_fit;       // donor-to-mod dimension fit for camera mounts, sparks, fallback exhaust/wing on own GLB
+     std::shared_ptr<const Bytes> glb;             // a body of its own: the model's body at every level of detail
+     std::string glb_path;
++    std::shared_ptr<const Bytes> wheel_glb;       // <body>_wheel.glb beside it: a steering wheel that turns
+     std::optional<std::array<float, 3>> paint;    // its paint materials' color (0..1): the paint chosen of [paints]
+     float lower = 0;                              // m: [model] lower_mm
+     std::optional<int> driver_side;               // ModCarDef::driver_side: -1 left, 0 the middle, 1 right (unset: the body car's)
