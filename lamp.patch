@@ -94,7 +94,7 @@ index ebc064f6..8e3cf882 100644
          light_items(m.mirror_items, body, m.ghost_light);
          if (tod_.active()) tint_car(m.mirror_items, body, look);
 diff --git a/src/gt4r/app/race_world.h b/src/gt4r/app/race_world.h
-index 48097ed3..b0a10f5c 100644
+index 48097ed3..2d39b4ef 100644
 --- a/src/gt4r/app/race_world.h
 +++ b/src/gt4r/app/race_world.h
 @@ -1,5 +1,7 @@
@@ -105,18 +105,19 @@ index 48097ed3..b0a10f5c 100644
  // A race's world as the Drive screen shows it: the course, the cars on the simulation behind
  // race/simulation.h, their sounds, and everything the view draws around them (the sun, the lamps'
  // glows, billboards, smoke, the road's reflection). The race's flow, its cameras and its display
-@@ -129,6 +131,10 @@ struct WorldRecord;
+@@ -129,6 +131,11 @@ struct WorldRecord;
  
  class RaceWorld {
  public:
 +    void toggle_headlights() noexcept { headlights_.toggle(); }
 +    bool headlights_on() const noexcept { return headlights_.lit(0, false); }
 +    int lamp_mode() const { return headlights_.mode(); }
++    bool lamp_dimming() const { return headlights_.dimming(); }
 +    void choose_lamp(int m) noexcept { headlights_.set(m); }
      // The B-spec driver's book and the course's marks the next run's driver starts from (a run again in the same sequence).
      void set_bspec_book(const std::array<u16, 3 * 64>& book, const std::array<u8, 8>& marks);
      // Throws FormatError (no such course, a car without a race model).
-@@ -872,6 +878,7 @@ private:
+@@ -872,6 +879,7 @@ private:
      void put_back(const Saved& s);
      void restart_world(); // (restart() without ending a playback)
      bool night_ = false, noted_ = false;
@@ -125,7 +126,7 @@ index 48097ed3..b0a10f5c 100644
      // The headlight beams of the cars nearest the eye, for View3D (none by day).
      std::vector<gt3r::render::DrawOptions::Beam> head_beams(std::span<const race::CarState> cars, const gt3r::render::Vec3& eye, float strength) const;
 diff --git a/src/gt4r/app/screen_race.cpp b/src/gt4r/app/screen_race.cpp
-index 42318322..cefc278d 100644
+index 42318322..c56c0fc1 100644
 --- a/src/gt4r/app/screen_race.cpp
 +++ b/src/gt4r/app/screen_race.cpp
 @@ -6301,6 +6301,10 @@ public:
@@ -154,10 +155,10 @@ index 42318322..cefc278d 100644
 +            // Ours: the Lamp button, over the race's picture, at the left edge under the position display.
 +            if (app.touch_ui() && !quick_ && !paused_ && !race_->watched() && !race_->replaying()) {
 +                // Three round buttons beside the pause button, in the camera button's colours.
-+                const char* names[3] = {"DEKAT", "JAUH", "KEDIP"};
++                const char* names[3] = {"LOW", "DIM", "KDP"};
 +                for (int k = 0; k < 3; ++k) {
-+                    const float r = 22, cx = ui.width() * (0.29f + 0.08f * k), cy = 40;
-+                    const bool on = race_->world().lamp_mode() == k + 1;
++                    const float r = 15, cx = ui.width() * (0.33f + 0.06f * k), cy = 34;
++                    const bool on = k == 1 ? race_->world().lamp_dimming() : race_->world().lamp_mode() == k + 1;
 +                    ui.fill_circle(cx, cy, r, on ? Color{225, 230, 240, 90} : Color{14, 16, 22, 140});
 +                    ui.frame_round(cx - r, cy - r, 2 * r, 2 * r, r, on ? 2.2f : 1.2f, Color{225, 230, 240, u8(on ? 255 : 178)});
 +                    ui.text_center_in(cx - r, 2 * r, cy - 4, names[k], colors::kText);
@@ -190,20 +191,20 @@ index 42318322..cefc278d 100644
      mutable gt3r::UiRect place_hint_;           // its hint, as free_photo_hint_
 diff --git a/src/gt4r/mods/custom_mods.cpp b/src/gt4r/mods/custom_mods.cpp
 new file mode 100644
-index 00000000..f1267bd2
+index 00000000..8663f316
 --- /dev/null
 +++ b/src/gt4r/mods/custom_mods.cpp
 @@ -0,0 +1,4 @@
 +#include "gt4r/mods/custom_mods.hpp"
 +
 +// Everything is inline in the header, so each call site costs a compare or two.
-+static_assert(sizeof(custom_mods::Headlights) == 2);
++static_assert(sizeof(custom_mods::Headlights) <= 16);
 diff --git a/src/gt4r/mods/custom_mods.hpp b/src/gt4r/mods/custom_mods.hpp
 new file mode 100644
-index 00000000..d084b929
+index 00000000..445c42bf
 --- /dev/null
 +++ b/src/gt4r/mods/custom_mods.hpp
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,40 @@
 +// Headlight toggle. Player 1 is car 0. No allocation, no search, no shader work.
 +#pragma once
 +#include <chrono>
@@ -216,13 +217,21 @@ index 00000000..d084b929
 +class Headlights {
 +public:
 +    void reset(bool night) noexcept { night_ = night; mode_ = night ? 1 : 0; } // once per race load
-+    void toggle() noexcept { mode_ = (mode_ + 1) % 4; }          // L3: off, near, far, flash
-+    void set(int m) noexcept { mode_ = mode_ == m ? 0 : m; }      // a button: its mode, again = off
++    void toggle() noexcept { mode_ = mode_ == 0 ? 1 : mode_ == 1 ? 3 : 0; } // L3: off, near, flashing
++    void set(int m) noexcept { // a button. 2 (DIM): two quick far flashes, then as before
++        if (m == 2) dim_ms_ = now_ms();
++        else mode_ = static_cast<unsigned char>(mode_ == m ? 0 : m);
++    }
 +    [[nodiscard]] int mode() const noexcept { return mode_; }
++    [[nodiscard]] bool dimming() const noexcept { return now_ms() - dim_ms_ < 600; }
 +    [[nodiscard]] int beam() const noexcept { // 0 none, 1 near, 2 far
-+        if (mode_ != 3) return mode_;
-+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-+        return (ms / 200) % 2 == 0 ? 2 : 0;
++        const long long ms = now_ms(), since = ms - dim_ms_;
++        if (since < 600 && (since / 200) % 2 == 0) return 2;
++        if (mode_ == 3) return (ms / 200) % 2 == 0 ? 1 : 0;
++        return mode_ == 1 ? 1 : 0;
++    }
++    static long long now_ms() noexcept {
++        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 +    }
 +    [[nodiscard]] bool shining() const noexcept { return beam() != 0; }
 +    // Is car i lit? `stock` is what the game would have done for it.
@@ -232,11 +241,12 @@ index 00000000..d084b929
 +private:
 +    bool night_ = false;
 +    unsigned char mode_ = 0;
++    long long dim_ms_ = -100000;
 +};
 +
 +} // namespace custom_mods
 diff --git a/src/gt4r/race/car_visual.cpp b/src/gt4r/race/car_visual.cpp
-index 6a2e0029..a299a199 100644
+index 6a2e0029..565c3122 100644
 --- a/src/gt4r/race/car_visual.cpp
 +++ b/src/gt4r/race/car_visual.cpp
 @@ -1,3 +1,4 @@
@@ -268,7 +278,7 @@ index 6a2e0029..a299a199 100644
 +        road_beam_[kind].reset();
 +        if (!s.on) continue;
 +        // Ours: a rounded fan of light on the road ahead (the car's front is -z), spreading to the sides.
-+        const float length = kind == 0 ? 20.0f : 52.0f, half = kind == 0 ? 0.95f : 0.62f; // metres, radians
++        const float length = kind == 0 ? 20.0f : 52.0f, half = kind == 0 ? 0.55f : 0.36f; // metres, radians
 +        scene::Model beam;
 +        beam.name = "road_beam";
 +        scene::Mesh mesh;
@@ -278,9 +288,9 @@ index 6a2e0029..a299a199 100644
 +                const float t = float(i) / kLong, u = 2.0f * float(j) / kWide - 1.0f, r = length * t;
 +                const float fade = std::min(1.0f, t * 7.0f) * (1.0f - t * t) * (1.0f - u * u);
 +                scene::Vertex v;
-+                v.pos[0] = 1.1f * u + r * std::sin(u * half), v.pos[1] = 0.1f, v.pos[2] = -(1.6f + r * std::cos(u * half));
++                v.pos[0] = 0.9f * u + r * std::sin(u * half), v.pos[1] = 0.1f, v.pos[2] = -(1.6f + r * std::cos(u * half));
 +                v.normal[1] = 1.0f;
-+                v.color = 0x00D8F0FFu | u32(std::clamp(fade * 165.0f, 0.0f, 255.0f)) << 24;
++                v.color = 0x00D8F0FFu | u32(std::clamp(fade * (kind == 0 ? 105.0f : 140.0f), 0.0f, 255.0f)) << 24;
 +                mesh.vertices.push_back(v);
 +            }
 +        for (int i = 0; i < kLong; ++i)
@@ -304,7 +314,7 @@ index 6a2e0029..a299a199 100644
          it.model_order = it.depth_prepass = !own_body_;
          items.push_back(it);
 +        if (steer_ && lod == 0) {
-+            constexpr float kLock = 4.71f; // radians at full steering input (270 degrees each way)
++            constexpr float kLock = 3.14159f; // radians at full steering input (180 degrees each way)
 +            constexpr float kEase = 0.09f; // seconds; larger is softer but lags more
 +            float angle = s.steer;
 +            if (steer_smooth) {
