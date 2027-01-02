@@ -1,5 +1,5 @@
 diff --git a/src/gt4r/app/race_world.cpp b/src/gt4r/app/race_world.cpp
-index ebc064f6..45f6b664 100644
+index ebc064f6..6a959249 100644
 --- a/src/gt4r/app/race_world.cpp
 +++ b/src/gt4r/app/race_world.cpp
 @@ -385,6 +385,7 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
@@ -19,7 +19,7 @@ index ebc064f6..45f6b664 100644
                  visual->set_shadow(sh);
              }
          }
-@@ -2692,10 +2693,14 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+@@ -2692,10 +2693,15 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
              m.lights[i].shadow *= look.sun; // (the shadow the sun throws; the one under the car stays)
          }
          // A car's shadows go with its body: the in-car view's own car has none (docs/formats/camera.md "In-car view").
@@ -27,6 +27,7 @@ index ebc064f6..45f6b664 100644
 +        const bool own_in_car = int(i) == hidden;
 +        if (own_in_car && !(i == 0 && headlights_.lit(0, false))) continue;
 +        car_visuals_[i]->pool_only = own_in_car;
++        car_visuals_[i]->road_light = i == 0 && headlights_.lit(0, false);
          race::CarVisual::ShadowView shadow_view{pose.eye, pose.near};
          if (lens_) shadow_view.spread_u = lens_->shadow_u, shadow_view.spread_v = lens_->shadow_v; // (a video export's soft shadows)
 -        car_visuals_[i]->add_shadow_items(m.items, cars[i], &m.lights[i], &shadow_view, skip_headlamp_pool, skip_cast_shadow);
@@ -36,7 +37,7 @@ index ebc064f6..45f6b664 100644
      }
      if (ghost_state_ && !cars_hidden_ && !car_visuals_.empty()) {
          const RVec at{ghost_state_->position.x, ghost_state_->position.y, ghost_state_->position.z};
-@@ -2708,7 +2713,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+@@ -2708,7 +2714,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
          race::CarVisual::ShadowView shadow_view{pose.eye, pose.near};
          if (lens_) shadow_view.spread_u = lens_->shadow_u, shadow_view.spread_v = lens_->shadow_v;
          const size_t first = m.items.size();
@@ -45,7 +46,7 @@ index ebc064f6..45f6b664 100644
          set_ghost_share(m.items, first, ghost_share_, v.frame);
      }
      // The afterfire's glow on the road under each exhaust end, with the shadows.
-@@ -2784,7 +2789,9 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+@@ -2784,7 +2790,9 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
      const auto add_ghost = [&] {
          ghost_due = false;
          const size_t first = m.items.size();
@@ -55,7 +56,7 @@ index ebc064f6..45f6b664 100644
          set_lamp(m.items, first, m.ghost_ramp);
          set_ghost_share(m.items, first, ghost_share_, v.frame);
          light_items(m.items, first, m.ghost_light);
-@@ -3023,7 +3030,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
+@@ -3023,7 +3031,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
                  render::Mat4 mirror;
                  if (int(i) == hidden || !car_visuals_[i]->road_mirror(cars[i], mirror)) continue;
                  car_visuals_[i]->streak_lamps(m.brake_ramp(i, cars[i]), cars[i].brake_lamps, m.streak_lamps[i]);
@@ -64,7 +65,7 @@ index ebc064f6..45f6b664 100644
              }
              m.streaks.add_items(m.wet_items, pose.view, m.streak_cars);
          }
-@@ -3084,7 +3091,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
+@@ -3084,7 +3092,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
              // car's flashing lamps): the lights, the tail lamps, the brake lamps while braking.
              m.glow_cars.clear();
              for (size_t i = 0; i < n; ++i) {
@@ -73,7 +74,7 @@ index ebc064f6..45f6b664 100644
                  gt3r::race::CarLampGlows::Car g;
                  g.lamps = &car_visuals_[i]->lamps();
                  g.model = car_visuals_[i]->body_matrix(cars[i]);
-@@ -3172,7 +3179,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
+@@ -3172,7 +3180,7 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
              car.forward = render::normalize(RVec{cars[i].forward.x, cars[i].forward.y, cars[i].forward.z});
              car.up = render::normalize(RVec{cars[i].up.x, cars[i].up.y, cars[i].up.z});
              car.bounds_min = car_visuals_[i]->bounds_min(), car.bounds_max = car_visuals_[i]->bounds_max();
@@ -82,7 +83,7 @@ index ebc064f6..45f6b664 100644
              car.braking = cars[i].brake_lamps;
              car.body_hidden = int(i) == hidden;
              car.ray_traced = o.cinema.tier3 && o.cinema.rt_mode > 0;
-@@ -3563,7 +3570,9 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
+@@ -3563,7 +3571,9 @@ void RaceWorld::render_mirror(Ui& ui, const SDL_FRect& rect, std::span<const rac
          const race::CarVisual::ShadowView shadow_view{pose.eye, race::kScreenNear};
          car_visuals_[0]->add_shadow_items(m.mirror_items, *ghost_state_, &m.ghost_light, &shadow_view);
          const size_t body = m.mirror_items.size();
@@ -225,7 +226,7 @@ index 00000000..5f70bb85
 +
 +} // namespace custom_mods
 diff --git a/src/gt4r/race/car_visual.cpp b/src/gt4r/race/car_visual.cpp
-index 6a2e0029..c32f2c84 100644
+index 6a2e0029..a3239b9c 100644
 --- a/src/gt4r/race/car_visual.cpp
 +++ b/src/gt4r/race/car_visual.cpp
 @@ -1,3 +1,4 @@
@@ -249,7 +250,44 @@ index 6a2e0029..c32f2c84 100644
              if (mod->dash) build_dash(*mod, name);
          } catch (const std::exception& e) {
              LOG_WARN("Car %s: its body of its own (%s): %s; the model's is drawn", name.c_str(), mod->glb_path.c_str(), e.what());
-@@ -2468,6 +2478,24 @@ CarVisual::BodyItems CarVisual::add_items(std::vector<render::DrawItem>& items,
+@@ -2262,6 +2272,36 @@ void CarVisual::set_shadow(const Shadow& s) {
+     const auto pack = [](const float* c) {
+         return u32(std::clamp(c[0], 0.0f, 1.0f) * 255) | u32(std::clamp(c[1], 0.0f, 1.0f) * 255) << 8 | u32(std::clamp(c[2], 0.0f, 1.0f) * 255) << 16;
+     };
++    road_beam_.reset();
++    if (s.on) {
++        // Ours: a fan of warm light lying on the road ahead (the car's front is -z), added to the picture.
++        scene::Model beam;
++        beam.name = "road_beam";
++        scene::Mesh mesh;
++        constexpr int kLong = 16, kWide = 12;
++        for (int i = 0; i <= kLong; ++i)
++            for (int j = 0; j <= kWide; ++j) {
++                const float t = float(i) / kLong, u = 2.0f * float(j) / kWide - 1.0f;
++                const float fade = std::min(1.0f, t * 8.0f) * (1.0f - t * t) * (1.0f - u * u);
++                scene::Vertex v;
++                v.pos[0] = u * (1.4f + 9.0f * t), v.pos[1] = 0.04f, v.pos[2] = -(1.8f + 45.0f * t);
++                v.normal[1] = 1.0f;
++                v.color = 0x00D8F0FFu | u32(std::clamp(fade * 230.0f, 0.0f, 255.0f)) << 24;
++                mesh.vertices.push_back(v);
++            }
++        for (int i = 0; i < kLong; ++i)
++            for (int j = 0; j < kWide; ++j) {
++                const u32 a = u32(i * (kWide + 1) + j), b = a + kWide + 1;
++                for (u32 k : {a, b, a + 1, a + 1, b, b + 1}) mesh.indices.push_back(k);
++            }
++        scene::Primitive p;
++        p.index_count = u32(mesh.indices.size());
++        p.flags = scene::kAdditive | scene::kNoDepthWrite | scene::kUnlit | scene::kDoubleSided;
++        mesh.primitives.push_back(p);
++        beam.meshes.push_back(std::move(mesh));
++        beam.compute_bounds();
++        road_beam_ = std::make_unique<render::GpuModel>(*ctx_, beam);
++    }
+     const u32 rgb = pack(s.rgb);
+     lamp_shadows_.clear();
+     lamp_shadow_of_ = {-1, -1, -1, -1};
+@@ -2468,6 +2508,24 @@ CarVisual::BodyItems CarVisual::add_items(std::vector<render::DrawItem>& items,
          // its file lists its parts in any order, so its see-through ones are drawn after the solid ones.
          it.model_order = it.depth_prepass = !own_body_;
          items.push_back(it);
@@ -274,7 +312,7 @@ index 6a2e0029..c32f2c84 100644
          // (The shapes the body's script moves: a pace car's light bar; the 1886 Benz's flywheel and belts.)
          if (moving_) {
              const size_t b = s.brake_lamps && !own_body_ ? 1 : 0;
-@@ -2696,7 +2724,7 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
+@@ -2696,7 +2754,7 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
      Mat4 ground;
      if (!ground_matrix(s, ground, shadow_look_.lift)) return;
      const render::Vec3 side{ground.at(0, 0), ground.at(1, 0), ground.at(2, 0)}, back{ground.at(0, 2), ground.at(1, 2), ground.at(2, 2)};
@@ -283,7 +321,7 @@ index 6a2e0029..c32f2c84 100644
          // The body's shape flattened onto the road along the light: a point y above the road
          // lands `shear` x y away. (The model's y = 0 is the ride height above the road.)
          const float q = gt3_file_ ? 0.0f : (spec_.ride_height[0] + spec_.ride_height[1]) * 0.5f;
-@@ -2720,14 +2748,14 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
+@@ -2720,14 +2778,15 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
              }
          } else cast(shadow_look_.shear, light ? light->shadow : 1.0f, shadow_[0].get(), kSunRadius);
      }
@@ -297,14 +335,15 @@ index 6a2e0029..c32f2c84 100644
      }
 -    if (shadow_[2] && !skip_headlamp_pool) items.push_back({shadow_[2].get(), ground, 0});
 +    if (shadow_[2] && !skip_headlamp_pool) items.insert(items.end(), 4, {shadow_[2].get(), ground, 0}); // (four times: brighter)
++    if (road_light && road_beam_) items.push_back({road_beam_.get(), ground, 0});
      if (view && view->near > 0) {
          // The depth bias: scaled toward the eye, which leaves the picture as it is and brings the depth nearer. Drawn at
          // their place in the list, before the cars, which cover them where they stand in front of the shadow's depth.
 diff --git a/src/gt4r/race/car_visual.h b/src/gt4r/race/car_visual.h
-index 44f59ed8..21f7c88c 100644
+index 44f59ed8..c1b96f49 100644
 --- a/src/gt4r/race/car_visual.h
 +++ b/src/gt4r/race/car_visual.h
-@@ -486,6 +486,14 @@ private:
+@@ -486,6 +486,16 @@ private:
      const course::Runway* road_ = nullptr;
      // How a Gran Turismo 4 car's reflection passes are weighted (Options' fields).
      bool reflection_by_draw_ = false;
@@ -314,6 +353,8 @@ index 44f59ed8..21f7c88c 100644
 +    mutable std::uint64_t steer_ns_ = 0;  // when it was last eased
 +public:
 +    bool pool_only = false;     // draw just the headlamps' road light (the in-car view's own car)
++    bool road_light = false;    // the Lamp button: our own beam on the road
++    std::unique_ptr<render::GpuModel> road_beam_;
 +    bool steer_smooth = true;     // off while the ghost is drawn with this car
 +private:
      float reflection_c0_ = -1, reflection_c1_ = 0;
