@@ -6,7 +6,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: sxdot/GT4-R-Spec
+          ref: 4248cd5c3ca52e6bf171f65d2609e6827c376ca9
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          path: mine
+      - run: git apply mine/lamp.patch && rm -rf mine
+      - run: sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.lamp'/" android/app/build.gradle
       - uses: actions/setup-java@v4
         with:
           distribution: zulu
